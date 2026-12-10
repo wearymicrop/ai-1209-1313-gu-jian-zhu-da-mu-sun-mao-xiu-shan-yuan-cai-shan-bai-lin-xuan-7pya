@@ -1,0 +1,61 @@
+{
+  "active_edition": "timber-v1.0",
+  "editions": {
+    "timber-v1.0": {
+      "edition_tag": "timber-v1.0",
+      "description": "明清官式大木作修缮杉柏原材标准遴选规则",
+      "cutoff_epoch": 1765200000,
+      "sentinel_values": [-999.0, -9999.0],
+      "feature_weights": {
+        "moisture_pct": -0.25,
+        "grain_mpa": 0.42,
+        "shrink_ratio": -0.18,
+        "ring_density": 0.35
+      },
+      "feature_fallbacks": {
+        "moisture_pct": 12.5,
+        "grain_mpa": 44.0,
+        "shrink_ratio": 1.65,
+        "ring_density": 5.8
+      },
+      "step_rate": 0.08,
+      "clip_norm": 1.5,
+      "rot_policy": {
+        "max_yard_rot_mean": 0.38,
+        "max_yard_moisture_spread": 6.5,
+        "downweight_factor": 0.25,
+        "quarantine_rot_ceiling": 0.62,
+        "rare_diameter_cm": 68.0,
+        "max_rare_rot_index": 0.14
+      }
+    },
+    "timber-v2.0": {
+      "edition_tag": "timber-v2.0",
+      "description": "高湿江南古建梁枋抗腐增强版杉柏遴选规则",
+      "cutoff_epoch": 1765200000,
+      "sentinel_values": [-999.0, -9999.0],
+      "feature_weights": {
+        "moisture_pct": -0.34,
+        "grain_mpa": 0.38,
+        "shrink_ratio": -0.22,
+        "ring_density": 0.30
+      },
+      "feature_fallbacks": {
+        "moisture_pct": 11.8,
+        "grain_mpa": 46.0,
+        "shrink_ratio": 1.55,
+        "ring_density": 6.2
+      },
+      "step_rate": 0.06,
+      "clip_norm": 1.2,
+      "rot_policy": {
+        "max_yard_rot_mean": 0.32,
+        "max_yard_moisture_spread": 5.5,
+        "downweight_factor": 0.20,
+        "quarantine_rot_ceiling": 0.55,
+        "rare_diameter_cm": 65.0,
+        "max_rare_rot_index": 0.12
+      }
+    }
+  }
+}

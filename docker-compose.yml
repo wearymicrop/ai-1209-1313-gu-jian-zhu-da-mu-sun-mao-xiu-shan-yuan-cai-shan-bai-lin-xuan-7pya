@@ -1,0 +1,11 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18522:8000"
+    environment:
+      PYTHONPATH: /app/src
+      TIMBER_DB_PATH: /tmp/timber_select.sqlite3
+    restart: unless-stopped
