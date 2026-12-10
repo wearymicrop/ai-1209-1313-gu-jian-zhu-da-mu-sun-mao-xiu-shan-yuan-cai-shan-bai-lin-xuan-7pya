@@ -48,7 +48,9 @@ PYTHONPATH=src python3 -m timber_select.cli fault-replay
 PYTHONPATH=src python3 -m timber_select.cli serve --host 127.0.0.1 --port 8000
 ```
 
-核心端点：`GET /healthz`、`GET /routes`、`GET /v1/timber/ledger`、`POST /v1/timber/select`、`POST /v1/timber/retract`、`POST /v1/timber/parity-check`、`POST /v1/timber/edition`。
+核心端点：`GET /healthz`、`GET /routes`、`GET /v1/timber/ledger`、`POST /v1/timber/select`、`POST /v1/timber/retract`、`POST /v1/timber/parity-check`、`POST /v1/timber/edition`、`POST /v1/timber/dispatch-plan`。
+
+并发提报保证：乐观锁冲突的被拒提报在锁内回滚内存累积态，不影响后续批次；`commit_token` 与版本/批次摘要强绑定，同号换料或换版返回 `400 commit_token_conflict`；回滚后以新 token 重跑会复活原检查点槽位，排名与权重与整批基准逐值一致。
 
 ## 可选容器部署
 

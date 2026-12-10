@@ -37,6 +37,14 @@
 | `POST` | `/v1/timber/retract` | `{"yard_code": "YD-SWAMP", "reason": "...", "records": [...]}`，登记撤回并返回干净重算结果 | `200` / `400` |
 | `POST` | `/v1/timber/parity-check` | `{"records": [...], "micro_size": 3}`，返回五态等价对拍报告 | `200` / `400` |
 | `POST` | `/v1/timber/edition` | `{"edition_tag": "timber-v2.0"}`，切换规则版本并重置挂起累积态 | `200` / `400` |
+| `POST` | `/v1/timber/dispatch-plan` | `{"queue": [{"batch_id": "...", "status": "READY|WAITING_MATERIAL", "entry_deadline_epoch": 0, "submitted_epoch": 0}]}`，返回先办批次、排序与策略依据 | `200` / `400` |
+
+### 3.1 并发提报与幂等拒收语义
+
+1. **被拒提报零副作用**：乐观锁冲突（`409 edition_conflict`）发生时，内存累积器恢复到最近一次已提交检查点（无检查点时回到版本基线权重、`rev_no=0`），被拒批次不改变后续任何排名与权重。所有写操作在管道级可重入锁内串行执行。
+2. **同号换料 / 换版拒收**：`commit_token` 与 `(edition_tag, batch_digest)` 强绑定。同一 token 携带不同摘要（换料）或不同版本（换版）时返回 `400 commit_token_conflict`，绝不静默回放旧快照；同 token 同摘要的合法重放仍返回原回执且 `replayed=true`，并跳过乐观锁校验。
+3. **回滚后换号重跑**：回滚产生的 `ROLLED_BACK` 确定性检查点槽位允许以**新 token** 复活为 `COMMITTED`；重跑的排名、均分与更新权重与被回滚的整批提报逐值一致。已处于 `COMMITTED` 的检查点标识被其他 token 撞用时返回 `400 commit_token_conflict`。
+4. **批次调度依据**：`WAITING_MATERIAL`（等待补料）批次一律让位于 `READY` 批次；可办批次按进场截止时间最早优先（earliest-deadline-first），截止时间相同再按提报时间、`batch_id` 升序裁决；全部等料时 `selected_batch_id=null` 并返回原因码。
 
 ## 4. CLI 命令契约
 

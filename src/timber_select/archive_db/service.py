@@ -11,6 +11,7 @@ from .contracts import (
     AuditEventRow,
     CheckpointEntry,
     CommitReceipt,
+    CommitTokenConflictError,
     EditionConflictError,
     QuarantinedLot,
     RetractionNote,
@@ -121,6 +122,26 @@ class ArchiveVault:
             row["weights_json"], row["policy_json"], bool(row["is_active"]),
         )
 
+    def fetch_checkpoint(self, checkpoint_id: str) -> CheckpointEntry | None:
+        """Return a checkpoint row in any lifecycle state (COMMITTED/RETRACTED/ROLLED_BACK)."""
+        row = self._conn.execute(
+            "SELECT * FROM timber_checkpoints WHERE checkpoint_id = ?",
+            (checkpoint_id,),
+        ).fetchone()
+        return self._row_to_checkpoint(row) if row else None
+
+    def fetch_receipt(self, commit_token: str) -> CommitReceipt | None:
+        """Look up an idempotency receipt without creating one."""
+        row = self._conn.execute(
+            "SELECT * FROM timber_commit_receipts WHERE commit_token = ?", (commit_token,)
+        ).fetchone()
+        if not row:
+            return None
+        return CommitReceipt(
+            row["commit_token"], row["checkpoint_id"],
+            row["edition_tag"], row["batch_digest"], replayed=True,
+        )
+
     def commit_checkpoint(
         self,
         commit_token: str,
@@ -128,11 +149,30 @@ class ArchiveVault:
         batch_digest: str,
         expected_latest_rev: int | None = None,
     ) -> CommitReceipt:
-        """Persist a checkpoint idempotently with optional optimistic lock on edition rev."""
+        """Persist a checkpoint idempotently with optional optimistic lock on edition rev.
+
+        Idempotency semantics:
+        * The same ``commit_token`` with the same edition and batch digest replays the
+          original receipt without touching any committed state.
+        * The same ``commit_token`` with a different digest (material swap) or a different
+          edition tag (rule-version swap) raises :class:`CommitTokenConflictError`.
+        * A deterministic checkpoint id left behind by a ROLLED_BACK revision is revived when
+          the same batch is re-submitted under a new token, so rollback-and-rerun works.
+        """
         existing = self._conn.execute(
             "SELECT * FROM timber_commit_receipts WHERE commit_token = ?", (commit_token,)
         ).fetchone()
         if existing:
+            if (
+                existing["edition_tag"] != checkpoint.edition_tag
+                or existing["batch_digest"] != batch_digest
+            ):
+                raise CommitTokenConflictError(
+                    f"Commit token '{commit_token}' is already bound to edition "
+                    f"'{existing['edition_tag']}' digest '{existing['batch_digest'][:16]}'; "
+                    f"refusing reuse for edition '{checkpoint.edition_tag}' "
+                    f"digest '{batch_digest[:16]}' (material/edition swap under same token)"
+                )
             return CommitReceipt(
                 existing["commit_token"], existing["checkpoint_id"],
                 existing["edition_tag"], existing["batch_digest"], replayed=True,
@@ -149,17 +189,43 @@ class ArchiveVault:
                 f"expected={expected_latest_rev}, latest={latest_rev}"
             )
 
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO timber_checkpoints "
-                "(checkpoint_id, edition_tag, rev_no, active_log_count, weights_json, numerator_json, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    checkpoint.checkpoint_id, checkpoint.edition_tag, checkpoint.rev_no,
-                    checkpoint.active_log_count, json.dumps(checkpoint.weights_map, sort_keys=True),
-                    json.dumps(checkpoint.numerator_map, sort_keys=True), checkpoint.status,
-                ),
+        prior_row = self._conn.execute(
+            "SELECT * FROM timber_checkpoints WHERE checkpoint_id = ?",
+            (checkpoint.checkpoint_id,),
+        ).fetchone()
+        if prior_row and prior_row["status"] == "COMMITTED":
+            # Live checkpoint id collision under a brand-new token: deterministic identity
+            # is already owned by another submission, so never silently overwrite it.
+            raise CommitTokenConflictError(
+                f"Checkpoint id '{checkpoint.checkpoint_id}' already committed under another token"
             )
+
+        with self._conn:
+            if prior_row is not None:
+                # Revive the deterministic slot left by a ROLLED_BACK/RETRACTED revision so a
+                # rollback-then-rerun with a fresh token commits cleanly instead of hitting the
+                # primary key.
+                self._conn.execute(
+                    "UPDATE timber_checkpoints SET edition_tag = ?, rev_no = ?, active_log_count = ?, "
+                    "weights_json = ?, numerator_json = ?, status = 'COMMITTED' WHERE checkpoint_id = ?",
+                    (
+                        checkpoint.edition_tag, checkpoint.rev_no, checkpoint.active_log_count,
+                        json.dumps(checkpoint.weights_map, sort_keys=True),
+                        json.dumps(checkpoint.numerator_map, sort_keys=True),
+                        checkpoint.checkpoint_id,
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO timber_checkpoints "
+                    "(checkpoint_id, edition_tag, rev_no, active_log_count, weights_json, numerator_json, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        checkpoint.checkpoint_id, checkpoint.edition_tag, checkpoint.rev_no,
+                        checkpoint.active_log_count, json.dumps(checkpoint.weights_map, sort_keys=True),
+                        json.dumps(checkpoint.numerator_map, sort_keys=True), checkpoint.status,
+                    ),
+                )
             self._conn.execute(
                 "INSERT INTO timber_commit_receipts (commit_token, checkpoint_id, edition_tag, batch_digest) "
                 "VALUES (?, ?, ?, ?)",
@@ -167,7 +233,12 @@ class ArchiveVault:
             )
             self._append_audit(
                 checkpoint.edition_tag, "CHECKPOINT_COMMIT", checkpoint.checkpoint_id,
-                {"commit_token": commit_token, "rev_no": checkpoint.rev_no, "logs": checkpoint.active_log_count},
+                {
+                    "commit_token": commit_token,
+                    "rev_no": checkpoint.rev_no,
+                    "logs": checkpoint.active_log_count,
+                    "revived": prior_row is not None,
+                },
             )
         return CommitReceipt(commit_token, checkpoint.checkpoint_id, checkpoint.edition_tag, batch_digest, False)
 

@@ -30,6 +30,8 @@ Raw Yard Manifests (JSON / API)
         │
         ▼
 [selection_audit] ── 排序对账 / 五态等价回放 / O(N) 吞吐与内存基准
+
+[batch_dispatch] ── 等料让位 / 进场截止最早优先 / 确定性裁决与原因码 ──► DispatchDecision（仅依赖自身契约，独立于计算 DAG）
 ```
 
 ## 3. 持久化状态机与版本传播
@@ -37,7 +39,9 @@ Raw Yard Manifests (JSON / API)
 规则版本标识 `edition_tag` 与修订号 `rev_no` 从 `archive_db` 下发并贯穿 `beam_catalog`、`grain_norm`、`yard_fold`、`fit_accum` 与 `rot_fence`：
 - **规则版本切换**：`MortiseFitAccumulator.switch_edition` 会强制清空未刷盘的挂起梯度分子，拒绝将旧版本批次累积到新版本权重中（触发 `EditionMismatchError`）。
 - **幂等提交与乐观锁**：`ArchiveVault.commit_checkpoint` 先检验 `commit_token` 幂等回执表，重复提交直接返回已有快照而不重复更新权重；若提供 `expected_latest_rev` 且与当前最新已提交修订号不一致，则抛出 `EditionConflictError`。
-- **迟到撤回与回滚**：料场质检延迟上报虫蛀风险时，`record_retraction` 将原检查点标记为 `RETRACTED` 并记录撤回原因，流水线基于剔除该料场后的干净窗口重新计算并提交新检查点；`rollback_to_revision` 将高于目标修订号的检查点标记为 `ROLLED_BACK` 并同步恢复内存累积器状态。
+- **迟到撤回与回滚**：料场质检延迟上报虫蛀风险时，`record_retraction` 将原检查点标记为 `RETRACTED` 并记录撤回原因，流水线基于剔除该料场后的干净窗口重新计算并提交新检查点；`rollback_to_revision` 将高于目标修订号的检查点标记为 `ROLLED_BACK` 并同步恢复内存累积器状态。管道层 `TimberSelectionPipeline.rollback_to_revision` 在同一把可重入状态锁内完成持久化回滚与内存恢复，回滚后以**新 commit_token** 重跑时，确定性检查点槽位（`ckpt-{edition}-r{rev}-{digest8}`）由 `ArchiveVault.commit_checkpoint` 从 `ROLLED_BACK` 复活为 `COMMITTED`，排名与权重与被回滚提报逐值一致。
+- **并发提报隔离与 token 指纹绑定**：`TimberSelectionPipeline` 以可重入锁串行化全部写操作；乐观锁在任何内存累积发生**之前**预检，提报被拒（`EditionConflictError` / `CommitTokenConflictError`）时累积器恢复到最近已提交检查点，被拒批次对后续结果零影响。`commit_token` 与 `(edition_tag, batch_digest)` 强绑定，同号换料或换版直接拒收，防止拿回旧快照。
+- **批次调度仲裁（`batch_dispatch`）**：纯函数、无副作用的 `BatchDispatchArbiter` 在单一遴选工作槽位上裁决先办批次——等待补料的 `WAITING_MATERIAL` 批次恒让位于可立即开工的 `READY` 批次，可办批次按进场截止时间最早优先、再按提报时间与 `batch_id` 确定性裁决，并输出完整原因码供审计。
 
 ## 4. 二阶段演进边界
 
@@ -45,4 +49,4 @@ Raw Yard Manifests (JSON / API)
 
 1. **存储后端替换边界（`archive_db`）**：当前由 `ArchiveVault` 封装全部 SQLite WAL 读写与事务控制，上层模块仅依赖 `RuleEdition`、`CheckpointEntry` 等不可变数据契约；二阶段可无侵入替换为分布式键值或关系型元数据存储。
 2. **多树种特征集扩展边界（`grain_norm` / `yard_fold`）**：归一化维度与评分权重通过 `RuleEdition.policy_json` 动态下发，二阶段新增楠木、柏木应力松弛或超声波检测特征时，仅需扩展维度配置与新版本规则，不影响历史版本检查点复算。
-3. **异步分片调度与流式接入边界（`pipeline` / `http_api`）**：`TimberApiApp.dispatch` 与底层传输协议解耦，二阶段可接入消息队列消费器或并行分片归约工作池，利用 `YardRationalFolder.merge_fold_results` 的结合律实现跨进程归并。
+3. **异步分片调度与流式接入边界（`pipeline` / `http_api` / `batch_dispatch`）**：`TimberApiApp.dispatch` 与底层传输协议解耦，二阶段可接入消息队列消费器或并行分片归约工作池，利用 `YardRationalFolder.merge_fold_results` 的结合律实现跨进程归并；`batch_dispatch` 的纯函数仲裁器可无侵入替换为基于实时库存与进场窗口的多工作槽调度器，`/v1/timber/dispatch-plan` 路由与 `BatchWorkItem` 契约保持稳定。

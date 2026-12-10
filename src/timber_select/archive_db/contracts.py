@@ -9,6 +9,15 @@ class EditionConflictError(RuntimeError):
     """Raised when an optimistic-lock edition or checkpoint revision check fails."""
 
 
+class CommitTokenConflictError(ValueError):
+    """Raised when a reused commit token carries a different batch digest or rule edition.
+
+    A commit token is the idempotency identity of one submission. Reusing the same token
+    for a material swap (different digest) or an edition change (different version snapshot)
+    must be rejected instead of silently replaying the previously persisted snapshot.
+    """
+
+
 @dataclass(frozen=True)
 class RuleEdition:
     """Versioned timber selection policy persisted in the archive vault."""

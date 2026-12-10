@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from timber_select.archive_db import EditionConflictError
+from timber_select.archive_db import CommitTokenConflictError, EditionConflictError
 from timber_select.fit_accum import EditionMismatchError
 from timber_select.pipeline import TimberSelectionPipeline
 from timber_select.selection_audit import SelectionAuditor
@@ -29,6 +29,7 @@ class TimberApiApp:
             ("POST", "/v1/timber/retract"): self._on_retract,
             ("POST", "/v1/timber/parity-check"): self._on_parity,
             ("POST", "/v1/timber/edition"): self._on_switch_edition,
+            ("POST", "/v1/timber/dispatch-plan"): self._on_dispatch_plan,
         }
 
     @property
@@ -66,6 +67,9 @@ class TimberApiApp:
             return handler(payload)
         except EditionConflictError as exc:
             return int(HTTPStatus.CONFLICT), {"error": "edition_conflict", "detail": str(exc)}
+        except CommitTokenConflictError as exc:
+            # Reused token with swapped material/edition, or live checkpoint identity collision.
+            return int(HTTPStatus.BAD_REQUEST), {"error": "commit_token_conflict", "detail": str(exc)}
         except (EditionMismatchError, KeyError, ValueError) as exc:
             return int(HTTPStatus.BAD_REQUEST), {"error": "validation_error", "detail": str(exc)}
 
@@ -135,6 +139,12 @@ class TimberApiApp:
         if not edition_tag:
             raise ValueError("edition_tag is required")
         return int(HTTPStatus.OK), self._pipeline.switch_edition(edition_tag)
+
+    def _on_dispatch_plan(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        queue = payload.get("queue")
+        if not isinstance(queue, list):
+            raise ValueError("queue must be a list of batch work items")
+        return int(HTTPStatus.OK), self._pipeline.plan_batch_dispatch(queue)
 
 
 def build_http_server(
